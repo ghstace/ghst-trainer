@@ -562,7 +562,7 @@ impl Game {
             );
         }
         if FRAMES.load(Ordering::Relaxed) == 0 {
-            return Err("Not yet (step 4 of 4, the game's update): hooked and scanned, but the game has not run its update through the hook yet (still loading?).".into());
+            return Err("Still loading: works once you are in the game (step 4 of 4: hooked and scanned; the game has not run its update through the hook yet).".into());
         }
         if needs_player && self.ped().is_none() {
             return Err("Not yet (in the world): the game runs through the hook, but it has no player yet (loading screen, menu or cutscene?).".into());
@@ -1781,7 +1781,7 @@ unsafe fn hook_sites(base: usize, info: &ImageInfo) -> Option<(usize, usize)> {
     Some((found.get(Site::HookCall)?, found.get(Site::CheatsUpdate)?))
 }
 
-/// Looks at an image the loader mapped (`darner-image-*.dll` or `victory-image-*.dll`) for the game's cheat input
+/// Looks at an image the loader mapped (`darner-image-*.dll`, `victory-image-*.dll` or `larp-image-*.dll`) for the game's cheat input
 /// function and, if it is there, redirects the game's call of it through [`frame_hook`] (which calls that function
 /// first, whatever else happens). Everything else (the full pattern scan, the natives, VIper's engine sites) is done
 /// on a thread of ours ([`scan`]).
@@ -1793,7 +1793,7 @@ unsafe fn hook_sites(base: usize, info: &ImageInfo) -> Option<(usize, usize)> {
 /// which image is the game is told by the cheat input function in it, not by that flag.
 ///
 /// # Safety
-/// `base` is a mapped image of the loader's (Darner or VIctory) that stays mapped.
+/// `base` is a mapped image of the loader's (Darner, VIctory or larp) that stays mapped.
 #[cfg(windows)]
 pub unsafe fn offer_image(base: usize, name: &str, under_loader_lock: bool) {
     let _one = if under_loader_lock {

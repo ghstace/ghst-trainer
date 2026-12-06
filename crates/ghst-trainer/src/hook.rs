@@ -1,14 +1,20 @@
 //! Where the trainer meets the title: a DLL-load notification for the loader's images (VIctory and Darner, its
 //! renamed successor, map the game's executable, then the title's DLLs, each as `victory-image-<hash>.dll` or
-//! `darner-image-<hash>.dll` with `LoadLibraryExW` and `IMAGE_FILE_DLL` set, `crates/{victory,darner}-loader/src/
+//! `darner-image-<hash>.dll` (larp: `larp-image-<hash>.dll`) with `LoadLibraryExW` and `IMAGE_FILE_DLL` set,
+//! `crates/{victory,darner,larp}-loader/src/
 //! {prepare,windows}.rs`, after the mods folder's DLLs are loaded and before any title code runs), the list of
 //! loaded modules the watchdog looks through, and the one change made to the game's code: its call of the cheat
 //! input function sent through a jump near the image to `game_actions::frame_hook`.
 
 /// The loaders whose mapped copies of the title GHST knows: the file-name prefix and the loader's name.
 /// Darner (`darner-loader/src/prepare.rs`, `PreparedImage::file_name`) names them `darner-image-<16 hex>.dll` or
-/// `darner-image-<16 hex>-p<8 hex>.dll`; VIctory (`victory-loader/src/prepare.rs`) the same with `victory-image-`.
-const LOADERS: [(&str, &str); 2] = [("darner-image-", "Darner"), ("victory-image-", "VIctory")];
+/// `darner-image-<16 hex>-p<8 hex>.dll`; VIctory (`victory-loader/src/prepare.rs`) the same with `victory-image-`;
+/// larp (`larp-loader/src/prepare.rs`, `PreparedImage::file_name`) `larp-image-<16 hex>.dll`.
+const LOADERS: [(&str, &str); 3] = [
+    ("darner-image-", "Darner"),
+    ("victory-image-", "VIctory"),
+    ("larp-image-", "larp"),
+];
 
 /// Which loader mapped a module, by its file name (`<loader>-image-<hash>[-p<hash>].dll`); `None` for any other
 /// module.
@@ -31,10 +37,12 @@ pub fn host_loader(exe: &str) -> &'static str {
     let exe = exe.to_ascii_lowercase();
     if exe.starts_with("darner") {
         "Darner: it maps the title as darner-image-*.dll"
+    } else if exe.starts_with("larp") {
+        "larp: it maps the title as larp-image-*.dll"
     } else if exe.starts_with("victory") {
         "VIctory or Darner (Darner can run as victory.exe); the image's name decides, see the init: line that finds it"
     } else {
-        "not Darner or VIctory by its name; the title is looked for as darner-image-*.dll or victory-image-*.dll"
+        "not Darner, VIctory or larp by its name; the title is looked for as darner-image-*.dll, victory-image-*.dll or larp-image-*.dll"
     }
 }
 
@@ -126,7 +134,7 @@ mod imp {
             ));
         } else {
             log(
-                "init: waiting for the loader to map the title (darner-image-*.dll from Darner, victory-image-*.dll from VIctory)",
+                "init: waiting for the loader to map the title (darner-image-*.dll from Darner, victory-image-*.dll from VIctory, larp-image-*.dll from larp)",
             );
         }
     }
@@ -330,7 +338,8 @@ mod tests {
         assert!(host_loader("Darner.EXE").starts_with("Darner"));
         assert!(host_loader("victory.exe").starts_with("VIctory or Darner"));
         assert!(host_loader("VIctory.exe").contains("image's name decides"));
-        assert!(host_loader("launcher.exe").starts_with("not Darner or VIctory"));
+        assert!(host_loader("larp.exe").starts_with("larp"));
+        assert!(host_loader("launcher.exe").starts_with("not Darner, VIctory or larp"));
     }
 
     #[test]
@@ -351,7 +360,19 @@ mod tests {
             title_image_loader("victory-image-0123456789abcdef-p01234567.dll"),
             Some("VIctory")
         );
+        assert_eq!(
+            title_image_loader("larp-image-b99f876b74d4a77f.dll"),
+            Some("larp")
+        );
+        assert_eq!(
+            title_image_loader("LARP-IMAGE-2D3FBEA0CA5034E7.DLL"),
+            Some("larp")
+        );
         for other in [
+            "larp.exe",
+            "larp-image-.dll",
+            "larp-image-xyz.dll",
+            "my-larp-image-0123456789abcdef.dll",
             "darner.exe",
             "darner-image-0123456789abcdef.exe",
             "darner-image-.dll",

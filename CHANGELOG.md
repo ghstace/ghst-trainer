@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **larp support.** [larp](https://github.com/gamingwithhomie/larp) maps the title with `LoadLibraryExW` as
+  `larp-image-<16 hex>.dll` (`larp-loader/src/prepare.rs`, `PreparedImage::file_name`), so GHST, which only knew
+  `darner-image-*` and `victory-image-*`, waited at step 1 of 4 forever under larp. That prefix is now known too, and
+  the log's first line names larp when the host is `larp.exe`. larp loads mods from `%LOCALAPPDATA%\larp\mods`
+  (`apps/larp/src/mods.rs`). Tried in the game under larp: the image is found, hooked and scanned (18 of 20 sites, 47 of 48 engine sites,
+  6805 natives).
+- A dimmed row's footer, before the game first runs its update (its loading screen), now starts with `Still loading:
+  works once you are in the game`: the old `Not yet (step 4 of 4, ...)` line put `(still loading?)` last, where the
+  footer cut it off.
+
 ## v0.4.6
 
 - **New row: World > Traffic and people** (green and orange). One choice for traffic and pedestrians: Game's own, Off

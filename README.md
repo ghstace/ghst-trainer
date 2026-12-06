@@ -47,6 +47,20 @@ recognises Darner's copy of the game (`darner-image-*.dll`) as well as VIctory's
 Checked against Darner v2026.12.01.02's source code, but GHST v0.4.1 has **not been tried in the game under Darner** yet. If a row says `Not yet (step N of 4, ...)`, send
 `ghst-trainer.log` with it: the step shows how far GHST got.
 
+### Using GHST with larp
+
+[larp](https://github.com/gamingwithhomie/larp) loads mods too, and maps the game as `larp-image-*.dll`, which GHST
+recognises from the next release.
+
+1. Put `ghst-trainer.dll` in `%LOCALAPPDATA%\larp\mods` (or the `mods` folder beside larp's package or `larp.exe`).
+2. The ini and the log go beside the DLL, as above.
+3. Start the game with larp (`series-x.cmd` or `series-s.cmd`). `logs\play.log` should say
+   `Mod ghst-trainer loaded (...)`, and the `init:` lines in `ghst-trainer.log` say `mapped by larp`.
+
+Tried with larp v1.1.6: the game is found, hooked and scanned. While the game is still loading, rows say
+`Still loading: works once you are in the game`. If a row says `Not yet (step N of 4, ...)`, send
+`ghst-trainer.log` with it.
+
 **Uninstall:** delete `ghst-trainer.dll` (and `ghst-trainer.ini`, `ghst-trainer.log` if there) from the mods
 folder. Nothing else is changed: no game files, no settings and no VIctory files.
 
