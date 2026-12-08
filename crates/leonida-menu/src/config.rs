@@ -62,6 +62,9 @@ pub struct Config {
     /// `[risky] money`: Player > Money may call the game's inventory reward (ONLINE/RISKY). On by default since
     /// v0.5.0 (a missing ini or a missing key); only `money = no` turns it off.
     pub money: bool,
+    /// `[trainer] god_mode`: God mode on from the start. Off by default (a missing ini or a missing key): at the
+    /// start GHST turns God mode off in the game, so a God mode left on by an earlier session is cleared.
+    pub god_mode: bool,
 }
 
 /// NOS's key when none is set: Left Shift.
@@ -83,6 +86,7 @@ impl Default for Config {
             prop: 0,
             nos_key: DEFAULT_NOS_KEY,
             money: true,
+            god_mode: false,
         }
     }
 }
@@ -195,6 +199,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 _ => notes.push(format!(
                     "{at}: nos_key {value:?} is not shift, ctrl, alt, caps or a letter"
                 )),
+            },
+            ("trainer", "god_mode") => match parse_bool(value) {
+                Some(on) => config.god_mode = on,
+                None => notes.push(format!("{at}: god_mode {value:?} is not on or off")),
             },
             ("risky", "money") => match parse_bool(value) {
                 Some(on) => config.money = on,
@@ -396,6 +404,19 @@ mod tests {
         assert!(notes[0].contains("line 4") && notes[0].contains("VIctory"));
         assert!(notes[1].contains("Laser Gun"));
         assert!(!c.weapon_pickups);
+    }
+
+    #[test]
+    fn god_mode_is_off_unless_the_ini_turns_it_on() {
+        assert!(!Config::default().god_mode);
+        let (c, _) = parse("[trainer]\nvehicle = bati\n");
+        assert!(!c.god_mode, "a missing key leaves God mode off");
+        let (c, notes) = parse("[trainer]\ngod_mode = yes\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(c.god_mode, "god_mode = yes turns it on at the start");
+        let (c, notes) = parse("[trainer]\ngod_mode = maybe\n");
+        assert!(!c.god_mode);
+        assert_eq!(notes.len(), 1);
     }
 
     #[test]

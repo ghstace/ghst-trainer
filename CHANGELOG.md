@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.5.3
+
+- **God mode is off when you log in** (fix). In v0.5.2 the God mode row showed off at login, but the player could
+  still be invincible: the trainer never set God mode off in the game unless you used the toggle. The first time the
+  player is in the world, GHST now gives the game the start state, off unless `ghst-trainer.ini` says
+  `[trainer] god_mode = yes`. Off means `SET_ENTITY_INVINCIBLE` off and all 19 of the player's damage multipliers back
+  to 1 (normal damage). The same happens on a new player ped (after a death or a character switch) while God mode is
+  off. The proof rows (Bulletproof, Fireproof, Explosion-proof, No fall damage) that you turned on keep their damage
+  type at 0.
+- **The God mode row shows what the game was given.** The row changes only once the title has been given the new
+  state, so it no longer says on while nothing was applied.
+- **`god:` lines in `ghst-trainer.log`**: `god: startup: God mode off (god_mode not set to yes in ghst-trainer.ini)`,
+  and one line for each toggle and each new player ped, with what was set.
+
 ## v0.5.2
 
 - **13 vehicle names corrected** (changed; green and orange). ScriptHook VI's name table gives some models another

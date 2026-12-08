@@ -27,6 +27,7 @@ pub mod catalog;
 pub mod classes;
 pub mod config;
 pub mod font;
+pub mod god;
 #[cfg(windows)]
 pub mod gdi;
 #[cfg(windows)]

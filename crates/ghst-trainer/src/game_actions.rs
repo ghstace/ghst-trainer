@@ -180,7 +180,34 @@ static NEVER_WANTED: AtomicBool = AtomicBool::new(false);
 /// God mode as last asked, and the update it was last given to the title at: kept up (a ped made anew, after a
 /// death or a switch of character, is not invincible).
 static GOD: AtomicBool = AtomicBool::new(false);
-static GOD_AT: AtomicU64 = AtomicU64::new(0);
+/// God mode's state (v0.5.3): what the toggle asks and what the title was last given, for which player ped. Set up
+/// from `ghst-trainer.ini`'s `god_mode` (off unless set) the first time it is looked at.
+static GOD_STATE: Mutex<Option<leonida_menu::god::GodState>> = Mutex::new(None);
+/// The update God mode's state was last looked at, and how many updates apart it is looked at while nothing is due.
+static GOD_LOOKED: AtomicU64 = AtomicU64::new(0);
+const GOD_LOOK_EVERY: u64 = 30;
+
+/// God mode's state, set up from the ini on first use.
+struct GodLock(MutexGuard<'static, Option<leonida_menu::god::GodState>>);
+
+impl std::ops::Deref for GodLock {
+    type Target = leonida_menu::god::GodState;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("set up by god_state")
+    }
+}
+
+impl std::ops::DerefMut for GodLock {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("set up by god_state")
+    }
+}
+
+fn god_state() -> GodLock {
+    let mut s = GOD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    s.get_or_insert_with(|| leonida_menu::god::GodState::from_ini(viper::config().god_mode));
+    GodLock(s)
+}
 /// Whether the natives that give the player's place in the world were found; that place, and the update it was read
 /// at (on the title's thread, every [`WORLD_EVERY`] updates: the menu's thread may not call a native).
 static WORLD_ON: AtomicBool = AtomicBool::new(false);
@@ -827,33 +854,10 @@ impl Game {
                     spawn - self.base
                 ))
             }
+            // The toggle, its hotkey or the test script asks; `keep_god` gives it to the title and logs `god:`.
             Request::God(on) => {
-                GOD.store(on, Ordering::Relaxed);
-                GOD_AT.store(frame, Ordering::Relaxed);
-                // SAFETY: forwarded from this function's contract; PLAYER_PED_ID takes no arguments.
-                let me = unsafe { self.native(PLAYER_PED_ID, &[]) }.unwrap_or([0; 4]);
-                // SAFETY: as above; SET_ENTITY_INVINCIBLE with the reference's two slots and on or off.
-                let native = if me[0] == 0 && me[1] == 0 {
-                    Err("no player reference".to_owned())
-                } else {
-                    unsafe { self.native(SET_ENTITY_INVINCIBLE, &[me[0], me[1], u64::from(on)]) }
-                        .map(|_| "SET_ENTITY_INVINCIBLE".to_owned())
-                };
-                // The fallback (worldsmith by worldsmithh's `set_god`): the damage multipliers, always set too,
-                // since the native alone was reported broken.
-                let fallback = self.god_damage_fallback(on);
-                let text =
-                    |r: Result<String, String>| r.unwrap_or_else(|why| format!("not done: {why}"));
-                if let (Err(a), Err(b)) = (&native, &fallback) {
-                    return Err(format!("god mode: {a} and {b}"));
-                }
-                let how = format!("{}; {}", text(native), text(fallback));
-                Ok(format!(
-                    "god mode {} ({how}; the player's reference {:#x} {:#x})",
-                    if on { "on" } else { "off" },
-                    me[0],
-                    me[1]
-                ))
+                god_state().toggle(on);
+                Ok(String::new())
             }
             Request::Teleport { to } => {
                 // SAFETY: forwarded from this function's contract; PLAYER_PED_ID takes no arguments.
@@ -1054,6 +1058,7 @@ impl Game {
         for request in asked {
             // SAFETY: forwarded from this function's contract.
             match unsafe { self.perform(&request, frame) } {
+                Ok(line) if line.is_empty() => {}
                 Ok(line) => {
                     log(&format!("update {frame}: {line}"));
                     if matches!(request, Request::Heal | Request::Wanted(_)) {
@@ -1121,12 +1126,8 @@ impl Game {
                 *WORLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(place);
             }
         }
-        if GOD.load(Ordering::Relaxed) && frame >= GOD_AT.load(Ordering::Relaxed) + GOD_EVERY {
-            // SAFETY: forwarded from this function's contract.
-            if let Err(why) = unsafe { self.perform(&Request::God(true), frame) } {
-                log(&format!("update {frame}: god mode kept up: {why}"));
-            }
-        }
+        // SAFETY: forwarded from this function's contract.
+        unsafe { self.keep_god(frame) };
         if viper::keep_due(frame) {
             // SAFETY: forwarded from this function's contract.
             unsafe { self.keep_up(frame) };
@@ -1174,7 +1175,7 @@ fn work_waits(frame: u64) -> bool {
         || SAMPLE.load(Ordering::Relaxed)
         // What is kept up is looked at twice a second or so.
         || (frame.is_multiple_of(30) && (NEVER_WANTED.load(Ordering::Relaxed) || CLOCK_SYNC.load(Ordering::Relaxed)))
-        || (GOD.load(Ordering::Relaxed) && frame >= GOD_AT.load(Ordering::Relaxed) + GOD_EVERY)
+        || frame >= GOD_LOOKED.load(Ordering::Relaxed) + GOD_LOOK_EVERY
         || (WORLD_ON.load(Ordering::Relaxed) && frame >= WORLD_AT.load(Ordering::Relaxed) + WORLD_EVERY)
         || more::every_frame()
         || risky::busy()
@@ -1187,6 +1188,96 @@ fn work_waits(frame: u64) -> bool {
 
 /// How many of the title's updates apart god mode is given to the player again while it is on.
 const GOD_EVERY: u64 = 60;
+
+impl Game {
+    /// Gives God mode `on` to the player's ped: `SET_ENTITY_INVINCIBLE`, and the damage multipliers (the fallback,
+    /// worldsmith by worldsmithh's `set_god`), which turning it off sets back to normal. `GOD` (what the row shows)
+    /// becomes `on` only once the title was given it.
+    ///
+    /// # Safety
+    /// On the title's thread.
+    unsafe fn give_god(&self, on: bool) -> Result<String, String> {
+        // SAFETY: forwarded from this function's contract; PLAYER_PED_ID takes no arguments.
+        let me = unsafe { self.native(PLAYER_PED_ID, &[]) }.unwrap_or([0; 4]);
+        // SAFETY: as above; SET_ENTITY_INVINCIBLE with the reference's two slots and on or off.
+        let native = if me[0] == 0 && me[1] == 0 {
+            Err("no player reference".to_owned())
+        } else {
+            unsafe { self.native(SET_ENTITY_INVINCIBLE, &[me[0], me[1], u64::from(on)]) }
+                .map(|_| "SET_ENTITY_INVINCIBLE".to_owned())
+        };
+        // The fallback: the damage multipliers, always set too, since the native alone was reported broken.
+        let fallback = self.god_damage_fallback(on);
+        let text = |r: Result<String, String>| r.unwrap_or_else(|why| format!("not done: {why}"));
+        if let (Err(a), Err(b)) = (&native, &fallback) {
+            return Err(format!("{a} and {b}"));
+        }
+        GOD.store(on, Ordering::Relaxed);
+        Ok(format!(
+            "{}; {}; the player's reference {:#x} {:#x}",
+            text(native),
+            text(fallback),
+            me[0],
+            me[1]
+        ))
+    }
+
+    /// God mode's state (v0.5.3): at the start (the first time the player is in the world), on each toggle, on a new
+    /// player ped, and every [`GOD_EVERY`] updates while on, what the toggle asks is given to the title. At the start
+    /// that is the ini's `god_mode` (off unless set), so a God mode left on in the game is cleared while the row
+    /// shows off.
+    ///
+    /// # Safety
+    /// On the title's thread.
+    unsafe fn keep_god(&self, frame: u64) {
+        use leonida_menu::god::Why;
+        GOD_LOOKED.store(frame, Ordering::Relaxed);
+        let ped = self.local_ped().unwrap_or(0);
+        let (why, on, started) = {
+            let s = god_state();
+            match s.due(ped) {
+                Some(why) => (why, s.wanted, s.started),
+                // Kept up while on, in case the game changed it.
+                None if s.wanted && frame >= s.kept_at + GOD_EVERY => {
+                    (Why::KeptUp, true, s.started)
+                }
+                None => return,
+            }
+        };
+        // SAFETY: forwarded from this function's contract.
+        let given = unsafe { self.give_god(on) };
+        let state = if on { "on" } else { "off" };
+        match given {
+            Ok(how) => {
+                {
+                    let mut s = god_state();
+                    s.applied(ped, on);
+                    s.kept_at = frame;
+                }
+                if why == Why::Startup {
+                    let ini = if on {
+                        "god_mode = yes"
+                    } else {
+                        "god_mode not set to yes"
+                    };
+                    log(&format!(
+                        "god: startup: God mode {state} ({ini} in ghst-trainer.ini); {how}"
+                    ));
+                } else if why != Why::KeptUp || !started {
+                    log(&format!("god: {}: God mode {state}; {how}", why.word()));
+                }
+            }
+            Err(why_not) => {
+                if why != Why::KeptUp {
+                    log(&format!(
+                        "god: {}: God mode {state} not given: {why_not}; tried again",
+                        why.word()
+                    ));
+                }
+            }
+        }
+    }
+}
 
 /// The title's update step calls this in place of its cheat input function.
 pub(crate) extern "win64" fn frame_hook() {
@@ -1636,8 +1727,7 @@ fn apply(id: &str, value: Value) -> Option<Result<Option<String>, String>> {
             "Asked to clear the wanted level and the heat.".into(),
         ),
         ("player.god", Value::Bool(on)) => {
-            // Shown at once; kept up on the title's thread while on.
-            GOD.store(on, Ordering::Relaxed);
+            god_state().toggle(on);
             asked(
                 Request::God(on),
                 if on {

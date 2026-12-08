@@ -25,12 +25,27 @@ impl Game {
         // SAFETY: the title's function at a site checked by its bytes: (CPed*, int type, float mult in xmm2).
         let set =
             unsafe { std::mem::transmute::<usize, unsafe extern "win64" fn(usize, i32, f32)>(f) };
+        // Proof rows (Bulletproof, Fireproof, Explosion-proof, No fall damage) set their own damage type to 0.
+        // God mode off puts them back as those rows ask, so turning God mode off leaves the user's proofs alone.
+        let mut proofs = Vec::new();
         for t in 0..eng::DAMAGE_TYPES {
+            let keep = !on && super::viper::proof_keeps(t);
+            let value = if keep {
+                proofs.push(t);
+                NO_DAMAGE
+            } else {
+                multiplier(on)
+            };
             // SAFETY: the player's ped from the title's own local-player global, on the title's thread.
-            unsafe { set(ped, t, multiplier(on)) };
+            unsafe { set(ped, t, value) };
         }
+        let kept = if proofs.is_empty() {
+            String::new()
+        } else {
+            format!(" (proof rows keep damage types {proofs:?} at 0)")
+        };
         Ok(format!(
-            "damage multipliers ({} types) set to {}",
+            "damage multipliers ({} types) set to {}{kept}",
             eng::DAMAGE_TYPES,
             multiplier(on)
         ))

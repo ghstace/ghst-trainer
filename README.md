@@ -145,7 +145,7 @@ the menu closed, are never hidden from the game, and can be changed or switched 
 | **F6** | F6 | Give the weapons set in `ghst-trainer.ini` (default: Duke 1922, Wortham W-14, Kozlov KZ-59, Fortune & Son Moreland 850, Wortham W-10) |
 | **Shift+F5** | F7 | Clear wanted level and heat |
 | **Shift+F6** | F8 | Never wanted (on/off) |
-| **Shift+F10** | F9 | God mode (on/off; the key is still `invincible` in the ini) |
+| **Shift+F10** | F9 | God mode (on/off; the key is still `invincible` in the ini). Off when you log in unless `[trainer] god_mode = yes` (from v0.5.3) |
 | **F10** | F10 | Spawn companion (a ped 3 m ahead, facing you; copies a nearby ped or you, or `companion` in the ini) |
 | **F11** | F11 | Spawn prop (on the ground 2 m ahead; copies a nearby prop, or `prop` in the ini) |
 | **F12** | F12 | Inspect: what the trainer sees, into the log |

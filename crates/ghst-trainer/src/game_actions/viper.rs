@@ -84,6 +84,12 @@ pub enum Feat {
     Loadout,
 }
 
+/// Whether one of the proof rows (Bulletproof, Fireproof, Explosion-proof, No fall damage) is on for damage type `t`.
+/// God mode off leaves those damage types at 0.
+pub(super) fn proof_keeps(t: i32) -> bool {
+    (0..DAMAGE.len()).any(|i| DAMAGE[i] == t as u64 && ON[3 + i].load(Ordering::Relaxed))
+}
+
 /// The toggles: what was asked, kept up while on.
 const TOGGLES: usize = 11;
 static ON: [AtomicBool; TOGGLES] = [const { AtomicBool::new(false) }; TOGGLES];
