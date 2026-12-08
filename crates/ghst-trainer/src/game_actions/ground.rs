@@ -7,8 +7,10 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use leonida_menu::classes;
 use leonida_sites::engine::{self as eng, Engine};
 
+use super::nat::{N, out_v3, v3};
 use super::{Game, read_u32};
 use crate::log::line as log;
 use crate::mem;
@@ -18,6 +20,11 @@ use crate::place::{self, Land, Landing, ManagerRead, SpawnWatch, WaypointReads};
 /// `GET_WATER_HEIGHT_NO_WAVES`).
 const IS_WAYPOINT_ACTIVE: u64 = 0x3954_A11B_DFD4_E440;
 const GET_WATER_HEIGHT: u64 = 0x5D9D_3FC0_230C_96F5;
+/// `GET_ENTITY_MODEL(entity) -> hash` (the hash `character_swap` uses): tells a boat or an aircraft from a car by
+/// the handle alone, for the builds where the vehicle pointer never reads (Larp).
+const GET_ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
+/// How far above the water surface a teleported boat is put, so it settles instead of starting inside the water.
+const BOAT_ABOVE_WATER: f32 = 0.5;
 
 fn floats3(b: &[u8]) -> Option<[f32; 3]> {
     let f = |i: usize| Some(f32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
@@ -26,6 +33,9 @@ fn floats3(b: &[u8]) -> Option<[f32; 3]> {
 
 /// The teleport waiting for the ground, with what it moves; the spawn waiting for its vehicle.
 static LANDING: Mutex<Option<(Landing, usize)>> = Mutex::new(None);
+/// The handle of the vehicle the player is in while a teleport waits: the ground steps move it too, so a player
+/// who is sitting in one goes with it (the vehicle pointer is not found in every build, Larp's among them).
+static LANDING_VEHICLE: Mutex<Option<[u64; 2]>> = Mutex::new(None);
 static WATCH: Mutex<Option<SpawnWatch>> = Mutex::new(None);
 /// Whether either waits: the game's thread then runs our work every update.
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -41,6 +51,10 @@ fn landing() -> std::sync::MutexGuard<'static, Option<(Landing, usize)>> {
     LANDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn landing_vehicle() -> std::sync::MutexGuard<'static, Option<[u64; 2]>> {
+    LANDING_VEHICLE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn watch() -> std::sync::MutexGuard<'static, Option<SpawnWatch>> {
     WATCH.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -52,6 +66,32 @@ fn refresh_busy() {
 
 fn plausible(p: usize) -> bool {
     (0x1_0000..0x7FFF_FFFF_0000).contains(&p) && p & 7 == 0
+}
+
+/// What kind of vehicle the player is in. Teleport to the waypoint treats each kind differently: a boat goes to the
+/// water surface at the waypoint, an aircraft keeps the height it flies at, a land vehicle lands on the ground, and
+/// a train is refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Ride {
+    None,
+    Land,
+    Boat,
+    Aircraft,
+    Train,
+}
+
+/// The kind of a vehicle from its model key, by the same [`classes`] lists the menu's vehicle pages use.
+pub(super) fn ride_of_key(key: u64) -> Ride {
+    let named = |list: &[&str]| classes::key_in(list, &super::model_key, key);
+    if named(&classes::BOATS) {
+        Ride::Boat
+    } else if named(&classes::AIRCRAFT) {
+        Ride::Aircraft
+    } else if named(&classes::TRAINS) {
+        Ride::Train
+    } else {
+        Ride::Land
+    }
 }
 
 impl Game {
@@ -265,6 +305,82 @@ impl Game {
         Ok(())
     }
 
+    /// What kind of vehicle a vehicle entity is, from its archetype's model hash (a land vehicle when that does not
+    /// read: the ground landing is the safe default).
+    fn ride_of(&self, ent: usize) -> Ride {
+        let key = mem::read_u64(ent + eng::ENTITY_ARCHETYPE)
+            .filter(|arch| *arch != 0)
+            .and_then(|arch| mem::read_u64(arch as usize + eng::ARCHETYPE_MODEL_HASH));
+        key.map_or(Ride::Land, ride_of_key)
+    }
+
+    /// The same from a handle, through `GET_ENTITY_MODEL`.
+    ///
+    /// # Safety
+    /// On the game's thread, from the deferred call; `h` a live entity's handle.
+    unsafe fn ride_of_handle(&self, h: [u64; 2]) -> Ride {
+        // SAFETY: forwarded; GET_ENTITY_MODEL (entity) -> hash.
+        let key = unsafe { self.native(GET_ENTITY_MODEL, &[h[0], h[1]]) }.map_or(0, |r| r[0]);
+        if key == 0 {
+            Ride::Land
+        } else {
+            ride_of_key(key)
+        }
+    }
+
+    /// The handle of the vehicle the player is in, or `None` on foot: the vehicle entity's reference from
+    /// [`Self::my_vehicle_ptr`] when that path reads, and `GET_VEHICLE_PED_IS_USING` when it does not (Larp: the
+    /// ped's vehicle info is not readable there).
+    ///
+    /// # Safety
+    /// On the game's thread, from the deferred call.
+    unsafe fn vehicle_handle(&self) -> Option<[u64; 2]> {
+        // SAFETY: forwarded from this function's contract.
+        if let Ok(v) = unsafe { self.my_vehicle_ptr() } {
+            if let Ok(h) = self.script_ref(v) {
+                return Some(h);
+            }
+        }
+        // SAFETY: as above; PLAYER_PED_ID takes no arguments and GET_VEHICLE_PED_IS_USING takes (ped, false).
+        let me = unsafe { self.call(N::PLAYER_PED_ID, &[]) }.ok()?;
+        if me[0] == 0 && me[1] == 0 {
+            return None;
+        }
+        // SAFETY: as above.
+        let v = unsafe { self.call(N::GET_VEHICLE_PED_IS_USING, &[me[0], me[1], 0]) }.ok()?;
+        ([v[0], v[1]] != [0, 0]).then_some([v[0], v[1]])
+    }
+
+    /// An entity handle's place in the world, through `GET_ENTITY_COORDS`.
+    ///
+    /// # Safety
+    /// On the game's thread, from the deferred call; `h` a live entity's handle.
+    unsafe fn handle_coords(&self, h: [u64; 2]) -> Option<[f32; 3]> {
+        // SAFETY: forwarded; GET_ENTITY_COORDS (entity, false).
+        let r = unsafe { self.call(N::GET_ENTITY_COORDS, &[h[0], h[1], 0]) }.ok()?;
+        let p = out_v3(&r);
+        p.iter()
+            .all(|c| c.is_finite() && c.abs() < 1.0e6)
+            .then_some(p)
+    }
+
+    /// Moves an entity by its handle, through `SET_ENTITY_COORDS` as GHST's own teleport calls it: nine slots with
+    /// the three axis flags off, so the entity keeps its rotation.
+    ///
+    /// # Safety
+    /// On the game's thread, from the deferred call; `h` a live entity's handle.
+    unsafe fn warp_handle(&self, h: [u64; 2], at: [f32; 3]) -> Result<(), String> {
+        let s = v3(at);
+        // SAFETY: forwarded; SET_ENTITY_COORDS with its nine slots.
+        unsafe {
+            self.call(
+                N::SET_ENTITY_COORDS,
+                &[h[0], h[1], s[0], s[1], 0, 0, 0, 1, 0],
+            )
+        }
+        .map(|_| ())
+    }
+
     /// Teleport to the map waypoint: the player's vehicle if they are in one (with whoever is in it), else the
     /// player, high above the waypoint now and onto the ground once it has loaded ([`Self::keep_landing`]).
     ///
@@ -277,29 +393,109 @@ impl Game {
         let terrain = unsafe { self.terrain(x, y) };
         let high = place::waiting_height(terrain);
         // SAFETY: as above.
-        let (target, vehicle) = match unsafe { self.my_vehicle_ptr() } {
-            Ok(v) => (v, true),
-            Err(_) => (self.ped().ok_or("there is no player")?, false),
+        let pointer = unsafe { self.my_vehicle_ptr() }.ok();
+        let handle = unsafe { self.vehicle_handle() };
+        let ride = match (pointer, handle) {
+            (Some(v), _) => self.ride_of(v),
+            (None, Some(h)) => unsafe { self.ride_of_handle(h) },
+            (None, None) => Ride::None,
         };
-        let what = if vehicle { "your vehicle" } else { "you" };
-        // SAFETY: as above; the player or the vehicle they are in, live this update.
-        unsafe { self.set_position(target, [x, y, high], true) }
-            .map_err(|why| format!("{what} could not be moved: {why}"))?;
-        *landing() = Some((
-            Landing {
-                x,
-                y,
-                high,
-                since: frame,
-                vehicle,
-            },
-            target,
+        log(&format!(
+            "teleport: vehicle pointer {pointer:x?}, handle {handle:x?}, kind {ride:?}; waypoint ({x:.1}, {y:.1}) from {from}"
         ));
-        refresh_busy();
-        Ok(format!(
-            "teleport: {what} to the waypoint ({x:.1}, {y:.1}, from {from}); terrain height {}; waiting at height {high:.1} for the ground to load",
-            terrain.map_or("not loaded".to_owned(), |h| format!("{h:.1}"))
-        ))
+        match ride {
+            Ride::Train => Err(
+                "teleport: not done: you are in a train, and trains stay on their tracks".into(),
+            ),
+            Ride::Boat => {
+                // SAFETY: forwarded; the water right at the waypoint (only_here).
+                let water = unsafe { self.water_near([x, y, high], true) }?;
+                let Some([wx, wy, wz]) = water else {
+                    return Err(format!(
+                        "teleport: not done: no open water at the waypoint ({x:.1}, {y:.1}); a boat is not put on land"
+                    ));
+                };
+                let at = [wx, wy, wz + BOAT_ABOVE_WATER];
+                if let Some(v) = pointer {
+                    unsafe { self.set_position(v, at, true) }
+                        .map_err(|why| format!("teleport: your boat could not be moved: {why}"))?;
+                }
+                if let Some(h) = handle {
+                    unsafe { self.warp_handle(h, at) }
+                        .map_err(|why| format!("teleport: your boat could not be moved: {why}"))?;
+                }
+                let line = format!(
+                    "teleport: your boat to the water at the waypoint ({wx:.1}, {wy:.1}, surface {wz:.1}, put at {:.1}); a boat is not set on the ground",
+                    at[2]
+                );
+                log(&line);
+                Ok(line)
+            }
+            Ride::Aircraft => {
+                let now = match pointer {
+                    Some(v) => self.position_of(v),
+                    None => match handle {
+                        Some(h) => unsafe { self.handle_coords(h) },
+                        None => None,
+                    },
+                };
+                let Some(now) = now else {
+                    return Err("teleport: not done: the aircraft's place does not read".into());
+                };
+                // SAFETY: forwarded; the ground under where the aircraft flies now.
+                let was = unsafe { self.terrain(now[0], now[1]) };
+                let flown = match (was, terrain) {
+                    (Some(was), Some(_)) => (now[2] - was).max(1.0),
+                    _ => high - terrain.unwrap_or(0.0),
+                };
+                let z = terrain.map_or(now[2], |h| h + flown);
+                let at = [x, y, z];
+                if let Some(v) = pointer {
+                    unsafe { self.set_position(v, at, true) }
+                        .map_err(|why| format!("teleport: your aircraft could not be moved: {why}"))?;
+                }
+                if let Some(h) = handle {
+                    unsafe { self.warp_handle(h, at) }
+                        .map_err(|why| format!("teleport: your aircraft could not be moved: {why}"))?;
+                }
+                let line = format!(
+                    "teleport: your aircraft to ({x:.1}, {y:.1}) keeping {flown:.1} m above the ground (at {z:.1}); an aircraft is not set on the ground, throttle up to fly on"
+                );
+                log(&line);
+                Ok(line)
+            }
+            Ride::None | Ride::Land => {
+                let target = match pointer {
+                    Some(v) => v,
+                    None => self.ped().ok_or("there is no player")?,
+                };
+                *landing_vehicle() = handle;
+                if let Some(h) = handle {
+                    if let Err(why) = unsafe { self.warp_handle(h, [x, y, high]) } {
+                        log(&format!("teleport: the vehicle warp not done: {why}"));
+                    }
+                }
+                // SAFETY: as above; the player or the vehicle they are in, live this update.
+                unsafe { self.set_position(target, [x, y, high], true) }
+                    .map_err(|why| format!("teleport: the player could not be moved: {why}"))?;
+                *landing() = Some((
+                    Landing {
+                        x,
+                        y,
+                        high,
+                        since: frame,
+                        vehicle: pointer.is_some(),
+                    },
+                    target,
+                ));
+                refresh_busy();
+                Ok(format!(
+                    "teleport: the {} to the waypoint ({x:.1}, {y:.1}, from {from}); terrain height {}; waiting at height {high:.1} for the ground to load",
+                    if pointer.is_some() { "vehicle" } else { "player" },
+                    terrain.map_or("not loaded".to_owned(), |h| format!("{h:.1}"))
+                ))
+            }
+        }
     }
 
     /// A waiting teleport's step this update.
@@ -310,18 +506,22 @@ impl Game {
         let Some((l, target)) = *landing() else {
             return;
         };
+        // The vehicle's handle, moved alongside the pointer's target when the pointer path found no vehicle.
+        let held = *landing_vehicle();
+        let warped = held.filter(|_| !l.vehicle);
         // SAFETY: forwarded from this function's contract.
         let now = if l.vehicle {
             unsafe { self.my_vehicle_ptr() }.ok()
         } else {
             self.ped()
         };
-        if now != Some(target) {
+        if now != Some(target) && held.is_none() {
             log(&format!(
                 "update {frame}: teleport stopped: the {} changed while waiting for the ground",
                 if l.vehicle { "vehicle" } else { "player" }
             ));
             *landing() = None;
+            *landing_vehicle() = None;
             refresh_busy();
             return;
         }
@@ -334,6 +534,9 @@ impl Game {
             ) {
                 Land::Hold => {
                     let _ = self.set_position(target, [l.x, l.y, l.high], true);
+                    if let Some(h) = warped {
+                        let _ = self.warp_handle(h, [l.x, l.y, l.high]);
+                    }
                     return;
                 }
                 Land::At(z) => {
@@ -341,8 +544,17 @@ impl Game {
                     if l.vehicle && set.is_ok() {
                         let _ = self.place_on_ground(target);
                     }
+                    if let Some(h) = warped {
+                        if let Err(why) = self.warp_handle(h, [l.x, l.y, z]) {
+                            log(&format!(
+                                "update {frame}: teleport: the vehicle warp not done: {why}"
+                            ));
+                        }
+                    }
+                    // SAFETY: forwarded; where the thing we moved reads, a frame later.
+                    let landed = self.position_of(target);
                     log(&format!(
-                        "update {frame}: teleport: on the ground at ({:.1}, {:.1}, {z:.1}) after {} updates{}",
+                        "update {frame}: teleport: on the ground at ({:.1}, {:.1}, {z:.1}) after {} updates{}; the target now at {landed:?}",
                         l.x,
                         l.y,
                         frame - l.since,
@@ -352,15 +564,14 @@ impl Game {
                 }
                 Land::GiveUp => match self.terrain(l.x, l.y) {
                     Some(h) => {
-                        let _ = self.set_position(
-                            target,
-                            [l.x, l.y, h + place::PED_ABOVE_GROUND],
-                            true,
-                        );
+                        let z = h + place::PED_ABOVE_GROUND;
+                        let _ = self.set_position(target, [l.x, l.y, z], true);
+                        if let Some(handle) = warped {
+                            let _ = self.warp_handle(handle, [l.x, l.y, z]);
+                        }
                         log(&format!(
-                            "update {frame}: teleport: the collision under the waypoint did not load in {} updates; set on the terrain height map at {:.1}",
-                            place::LAND_WAIT,
-                            h + place::PED_ABOVE_GROUND
+                            "update {frame}: teleport: the collision under the waypoint did not load in {} updates; set on the terrain height map at {z:.1}",
+                            place::LAND_WAIT
                         ));
                     }
                     None => log(&format!(
@@ -372,6 +583,7 @@ impl Game {
             }
         }
         *landing() = None;
+        *landing_vehicle() = None;
         refresh_busy();
     }
 
@@ -523,5 +735,27 @@ impl Game {
             log(&line);
             self.clean_spawned(self.position_of(veh), frame);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(name: &str) -> u64 {
+        super::super::model_key(name)
+    }
+
+    #[test]
+    fn a_boat_an_aircraft_a_train_and_a_car_are_told_apart_by_the_model_key() {
+        assert_eq!(ride_of_key(key("dinghy")), Ride::Boat);
+        assert_eq!(ride_of_key(key("shamal")), Ride::Aircraft);
+        assert_eq!(ride_of_key(key("freight")), Ride::Train);
+        assert_eq!(ride_of_key(key("sanchez")), Ride::Land);
+    }
+
+    #[test]
+    fn the_boat_sits_a_little_above_the_surface_it_lands_on() {
+        assert_eq!(BOAT_ABOVE_WATER, 0.5);
     }
 }
